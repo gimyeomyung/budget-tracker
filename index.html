@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+  <meta name="theme-color" content="#0F1117"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-title" content="지출기록"/>
+  <link rel="manifest" href="./manifest.json"/>
+  <link rel="apple-touch-icon" href="./icon-192.png"/>
+  <title>지출 기록</title>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;700&display=swap" rel="stylesheet"/>
+  <style>
+    *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+    body{margin:0;background:#0F1117;font-family:'Noto Sans KR',sans-serif;color:#E8EAED;}
+    input,button,textarea,select{font-family:'Noto Sans KR',sans-serif;}
+    input[type=date]::-webkit-calendar-picker-indicator{filter:invert(0.6);}
+    ::-webkit-scrollbar{display:none;}
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<script type="text/babel">
+const {useState, useEffect, useCallback, useRef} = React;
+
+const CATEGORIES = ["식비","카페","교통","쇼핑","문화/여가","의료","구독","정산","기타"];
+const CC = {"식비":"#FF6B6B","카페":"#FFA94D","교통":"#74C0FC","쇼핑":"#DA77F2","문화/여가":"#63E6BE","의료":"#FF8787","구독":"#A9E34B","정산":"#69DB7C","기타":"#ADB5BD"};
+const CE = {"식비":"🍽️","카페":"☕","교통":"🚇","쇼핑":"🛍️","문화/여가":"🎬","의료":"💊","구독":"📱","정산":"💸","기타":"📌"};
+const DAYS = ["일","월","화","수","목","금","토"];
+const SK = "budget-data-v1";
+
+const fmt = n => Number(n).toLocaleString("ko-KR")+"원";
+const fmtShort = n => { const v=Number(n); return v>=10000?(v/10000).toFixed(v%10000===0?0:1)+"만":v.toLocaleString(); };
+const todayStr = () => new Date().toISOString().slice(0,10);
+const isDup = (list,amount,date) => list.find(t=>Math.abs(Number(t.amount)-Number(amount))<1&&Math.abs(new Date(t.date)-new Date(date))<86400000*2);
+const extractJSON = text => { const m=text.match(/\[[\s\S]*\]/); if(!m)throw new Error("JSON을 찾지 못했어요"); return JSON.parse(m[0]); };
+
+const loadData = () => { try { return JSON.parse(localStorage.getItem(SK)||"[]"); } catch { return []; } };
+const saveData = data => { try { localStorage.setItem(SK, JSON.stringify(data)); } catch {} };
+
+const IS = {width:"100%",background:"#1A1D2E",border:"1px solid #252840",borderRadius:10,padding:"12px 14px",color:"#E8EAED",fontSize:14,outline:"none",boxSizing:"border-box"};
+const PB = {width:"100%",padding:"14px",borderRadius:12,background:"linear-gradient(135deg,#4C9BE8,#74C0FC)",border:"none",color:"#0F1117",fontWeight:700,fontSize:15,cursor:"pointer"};
+
+function Field({label,children}){
+  return <div><div style={{fontSize:12,color:"#6B7280",marginBottom:6,fontWeight:500}}>{label}</div>{children}</div>;
+}
+
+function TxCard({tx,onEdit,onDelete,onSettle}){
+  return(
+    <div style={{background:"#1A1D2E",borderRadius:14,padding:"13px 14px",marginBottom:9,border:"1px solid #252840",display:"flex",alignItems:"center",gap:10}}>
+      <div style={{width:34,height:34,borderRadius:10,flexShrink:0,background:(CC[tx.category]||"#ADB5BD")+"22",display:"flex",alignItems:"center",justifyContent:"center",fontSize:15}}>{CE[tx.category]||"💳"}</div>
+      <div style={{flex:1,minWidth:0}}>
+        <div style={{fontWeight:500,fontSize:13,marginBottom:1,color:"#E8EAED",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{tx.merchant}</div>
+        <div style={{fontSize:11,color:"#6B7280"}}><span style={{color:CC[tx.category]||"#ADB5BD"}}>{tx.category}</span>{tx.memo?` · ${tx.memo}`:""}</div>
+      </div>
+      <div style={{textAlign:"right",flexShrink:0,marginRight:4}}>
+        <div style={{fontWeight:700,fontSize:14,color:"#FF6B6B"}}>-{fmt(tx.amount)}</div>
+        {tx.settled&&<div style={{fontSize:10,color:"#69DB7C"}}>+{fmt(tx.settlement)} 정산</div>}
+      </div>
+      <div style={{display:"flex",flexDirection:"column",gap:3,flexShrink:0}}>
+        <button onClick={()=>onEdit(tx)} style={{background:"#252840",border:"1px solid #2D3048",borderRadius:5,padding:"3px 7px",fontSize:10,color:"#9CA3AF",cursor:"pointer"}}>수정</button>
+        <button onClick={()=>onSettle(tx)} style={{background:tx.settled?"#1B3A2A":"#1E2030",border:"1px solid "+(tx.settled?"#2D6A4F":"#2D3048"),borderRadius:5,padding:"3px 7px",fontSize:10,color:tx.settled?"#69DB7C":"#9CA3AF",cursor:"pointer"}}>{tx.settled?"정산✓":"정산"}</button>
+        <button onClick={()=>onDelete(tx.id)} style={{background:"#1E2030",border:"1px solid #2D3048",borderRadius:5,padding:"3px 7px",fontSize:10,color:"#6B7280",cursor:"pointer"}}>삭제</button>
+      </div>
+    </div>
+  );
+}
+
+function App(){
+  const [txns,setTxns] = useState([]);
+  const [tab,setTab] = useState("cal");
+  const [month,setMonth] = useState(()=>new Date().toISOString().slice(0,7));
+  const [selDay,setSelDay] = useState(null);
+  const emptyForm = {date:todayStr(),merchant:"",amount:"",category:"식비",memo:""};
+  const [form,setForm] = useState(emptyForm);
+  const [editId,setEditId] = useState(null);
+  const [uploadFile,setUploadFile] = useState(null);
+  const [filePreview,setFilePreview] = useState(null);
+  const [isPdf,setIsPdf] = useState(false);
+  const [parsing,setParsing] = useState(false);
+  const [parsed,setParsed] = useState(null);
+  const [parseError,setParseError] = useState("");
+  const [pasteText,setPasteText] = useState("");
+  const [pasteMode,setPasteMode] = useState("file");
+  const [settleMod,setSettleMod] = useState(null);
+  const [dupWarn,setDupWarn] = useState(null);
+  const [toast,setToast] = useState(null);
+  const [filterCat,setFilterCat] = useState("전체");
+  const fileRef = useRef();
+
+  useEffect(()=>{ setTxns(loadData()); },[]);
+  const persist = useCallback(list=>saveData(list),[]);
+
+  const showToast = (msg,type="ok") => { setToast({msg,type}); setTimeout(()=>setToast(null),2600); };
+
+  const batchSet = useCallback(fn=>{
+    setTxns(prev=>{
+      const next = fn(prev).sort((a,b)=>b.date.localeCompare(a.date));
+      persist(next); return next;
+    });
+  },[persist]);
+
+  const [cy,cm] = month.split("-").map(Number);
+  const firstDow = new Date(cy,cm-1,1).getDay();
+  const daysInMonth = new Date(cy,cm,0).getDate();
+  const monthlyTxns = txns.filter(t=>t.date.startsWith(month));
+  const dailyTotals = {};
+  monthlyTxns.forEach(t=>{ const d=parseInt(t.date.slice(8)); dailyTotals[d]=(dailyTotals[d]||0)+Number(t.amount); });
+  const dayTxns = selDay ? txns.filter(t=>t.date===`${month}-${String(selDay).padStart(2,"0")}`) : [];
+  const dayTotal = dayTxns.reduce((s,t)=>s+Number(t.amount),0);
+  const daySettled = dayTxns.reduce((s,t)=>s+Number(t.settlement||0),0);
+  const monthTotal = monthlyTxns.reduce((s,t)=>s+Number(t.amount),0);
+  const monthSettled = monthlyTxns.reduce((s,t)=>s+Number(t.settlement||0),0);
+  const realSpent = monthTotal-monthSettled;
+  const isToday = d => { const t=new Date(); return t.getFullYear()===cy&&t.getMonth()===cm-1&&t.getDate()===d; };
+  const prevMonth = () => { const d=new Date(cy,cm-2,1); setMonth(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`); setSelDay(null); };
+  const nextMonth = () => { const d=new Date(cy,cm,1); setMonth(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`); setSelDay(null); };
+  const catSum = CATEGORIES.map(c=>({cat:c,total:monthlyTxns.filter(t=>t.category===c).reduce((s,t)=>s+Number(t.amount)-Number(t.settlement||0),0)})).filter(x=>x.total>0).sort((a,b)=>b.total-a.total);
+
+  const handleFormSubmit = () => {
+    if(!form.merchant||!form.amount||isNaN(form.amount)) return showToast("금액과 가게명을 입력해주세요","err");
+    if(editId){
+      batchSet(prev=>prev.map(t=>t.id===editId?{...t,...form,amount:Number(form.amount)}:t));
+      setEditId(null); setForm(emptyForm); setTab("cal"); showToast("수정됐어요!");
+    } else {
+      if(isDup(txns,form.amount,form.date)){ setDupWarn({pending:{...form,amount:Number(form.amount)}}); return; }
+      batchSet(prev=>[...prev,{...form,amount:Number(form.amount),id:crypto.randomUUID(),settlement:0,settled:false}]);
+      setForm(emptyForm); setTab("cal"); showToast("추가됐어요!");
+    }
+  };
+  const openEdit = tx => { setEditId(tx.id); setForm({date:tx.date,merchant:tx.merchant,amount:String(tx.amount),category:tx.category,memo:tx.memo||""}); setTab("form"); };
+  const cancelEdit = () => { setEditId(null); setForm(emptyForm); setTab("cal"); };
+  const deleteTx = id => { batchSet(prev=>prev.filter(t=>t.id!==id)); showToast("삭제됐어요"); };
+  const saveSettle = () => { batchSet(prev=>prev.map(t=>t.id===settleMod.id?{...t,settlement:Number(settleMod.amount),settled:Number(settleMod.amount)>0}:t)); setSettleMod(null); showToast("정산 저장!"); };
+
+  const handleFileChange = e => {
+    const f=e.target.files[0]; if(!f)return;
+    const pdf=f.type==="application/pdf";
+    setUploadFile(f); setIsPdf(pdf); setParsed(null); setParseError(""); setFilePreview(null);
+    if(!pdf){ const r=new FileReader(); r.onload=()=>setFilePreview(r.result); r.readAsDataURL(f); }
+  };
+  const handleFileParse = async () => {
+    if(!uploadFile)return; setParsing(true); setParsed(null); setParseError("");
+    try{
+      const b64 = await new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result.split(",")[1]); r.onerror=rej; r.readAsDataURL(uploadFile); });
+      const prompt = `이 파일은 카카오뱅크 카드이용내역입니다. 모든 지출 행을 추출해서 JSON 배열만 반환하세요. [ 로 시작하고 ] 로 끝. 설명 없이.\n형식: [{"date":"YYYY-MM-DD","merchant":"가맹점명","amount":숫자,"category":"식비/카페/교통/쇼핑/문화/여가/의료/구독/정산/기타","memo":""}]\n연도 없으면 ${new Date().getFullYear()} 기준. 취소/환불 제외.`;
+      const content = isPdf ? {type:"document",source:{type:"base64",media_type:"application/pdf",data:b64}} : {type:"image",source:{type:"base64",media_type:uploadFile.type||"image/jpeg",data:b64}};
+      const res = await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":window._APIKEY||""},body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:8000,messages:[{role:"user",content:[content,{type:"text",text:prompt}]}]})});
+      if(!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if(data.error) throw new Error(data.error.message);
+      setParsed(extractJSON(data.content.map(b=>b.text||"").join("")).map(tx=>({...tx,_sel:true})));
+    }catch(e){ setParseError(e.message); }finally{ setParsing(false); }
+  };
+  const handleTextParse = async () => {
+    if(!pasteText.trim())return; setParsing(true); setParsed(null); setParseError("");
+    try{
+      const res = await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":window._APIKEY||""},body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:2000,messages:[{role:"user",content:`거래내역 JSON 배열만 반환. [{"date":"YYYY-MM-DD","merchant":"","amount":숫자,"category":"식비/카페/교통/쇼핑/문화/여가/의료/구독/정산/기타","memo":""}] 오늘:${todayStr()}\n${pasteText}`}]})});
+      if(!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if(data.error) throw new Error(data.error.message);
+      setParsed(extractJSON(data.content.map(b=>b.text||"").join("")).map(tx=>({...tx,_sel:true})));
+    }catch(e){ setParseError(e.message); }finally{ setParsing(false); }
+  };
+  const confirmParsed = () => {
+    const sel = parsed.filter(t=>t._sel).map(({_sel,...t})=>({...t,amount:Number(t.amount)}));
+    batchSet(prev=>{
+      const toAdd = sel.filter(tx=>!isDup(prev,tx.amount,tx.date)).map(tx=>({...tx,id:crypto.randomUUID(),settlement:0,settled:false}));
+      showToast(`${toAdd.length}건 추가${sel.length-toAdd.length>0?`, ${sel.length-toAdd.length}건 중복 제외`:""}됨!`);
+      return [...prev,...toAdd];
+    });
+    setParsed(null); setUploadFile(null); setFilePreview(null); setPasteText("");
+    if(fileRef.current) fileRef.current.value="";
+    setTab("cal");
+  };
+  const resetFile = () => { setUploadFile(null); setFilePreview(null); setIsPdf(false); setParsed(null); if(fileRef.current)fileRef.current.value=""; };
+
+  return (
+    <div style={{background:"#0F1117",minHeight:"100vh",maxWidth:480,margin:"0 auto",paddingBottom:90,paddingTop:"env(safe-area-inset-top)"}}>
+      <div style={{padding:"20px 18px 0",background:"linear-gradient(180deg,#161822,#0F1117)"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+          <div style={{display:"flex",alignItems:"center",gap:8}}>
+            <button onClick={prevMonth} style={{background:"#1E2030",border:"1px solid #252840",borderRadius:8,width:30,height:30,color:"#9CA3AF",cursor:"pointer",fontSize:16,display:"flex",alignItems:"center",justifyContent:"center"}}>‹</button>
+            <span style={{fontSize:18,fontWeight:700,color:"#fff",minWidth:80,textAlign:"center"}}>{cy}년 {cm}월</span>
+            <button onClick={nextMonth} style={{background:"#1E2030",border:"1px solid #252840",borderRadius:8,width:30,height:30,color:"#9CA3AF",cursor:"pointer",fontSize:16,display:"flex",alignItems:"center",justifyContent:"center"}}>›</button>
+          </div>
+          <button onClick={()=>{ setEditId(null); setForm({...emptyForm,date:`${month}-${String(new Date().getDate()).padStart(2,"0")}`}); setTab("form"); }} style={{background:"linear-gradient(135deg,#4C9BE8,#74C0FC)",border:"none",borderRadius:10,padding:"7px 14px",fontSize:13,fontWeight:700,color:"#0F1117",cursor:"pointer"}}>+ 추가</button>
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:16}}>
+          {[{l:"총 지출",v:monthTotal,c:"#FF6B6B"},{l:"정산 받음",v:monthSettled,c:"#69DB7C"},{l:"실지출",v:realSpent,c:"#74C0FC"}].map(x=>(
+            <div key={x.l} style={{background:"#1A1D2E",borderRadius:10,padding:"10px 8px",border:"1px solid #252840",textAlign:"center"}}>
+              <div style={{fontSize:10,color:"#6B7280",marginBottom:3}}>{x.l}</div>
+              <div style={{fontSize:13,fontWeight:700,color:x.c}}>{fmt(x.v)}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div style={{display:"flex",borderBottom:"1px solid #1E2030",background:"#0F1117",position:"sticky",top:0,zIndex:10}}>
+        {[["cal","달력"],["list","내역"],["import","가져오기"],["summary","요약"]].map(([k,l])=>(
+          <button key={k} onClick={()=>setTab(k)} style={{flex:1,padding:"11px 0",fontSize:13,fontWeight:tab===k?600:400,color:tab===k?"#74C0FC":"#6B7280",background:"none",border:"none",borderBottom:tab===k?"2px solid #74C0FC":"2px solid transparent",cursor:"pointer"}}>{l}</button>
+        ))}
+      </div>
+
+      <div style={{padding:"14px 16px"}}>
+        {tab==="cal"&&(
+          <div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",marginBottom:6}}>
+              {DAYS.map((d,i)=><div key={d} style={{textAlign:"center",fontSize:11,fontWeight:600,color:i===0?"#FF6B6B":i===6?"#74C0FC":"#6B7280",padding:"4px 0"}}>{d}</div>)}
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2,marginBottom:16}}>
+              {Array(firstDow).fill(null).map((_,i)=><div key={"e"+i}/>)}
+              {Array.from({length:daysInMonth},(_,i)=>i+1).map(d=>{
+                const total=dailyTotals[d]||0;
+                const dow=(firstDow+d-1)%7;
+                const selected=selDay===d;
+                const today=isToday(d);
+                return(
+                  <div key={d} onClick={()=>setSelDay(selDay===d?null:d)} style={{background:selected?"#1E3A5F":today?"#1A2030":"#1A1D2E",borderRadius:8,padding:"6px 4px",textAlign:"center",cursor:"pointer",border:selected?"1px solid #74C0FC":today?"1px solid #2D4060":"1px solid #252840",minHeight:52}}>
+                    <div style={{fontSize:12,fontWeight:today||selected?700:400,color:dow===0?"#FF6B6B":dow===6?"#74C0FC":selected?"#fff":today?"#A8C8F0":"#9CA3AF",marginBottom:2}}>{d}</div>
+                    {total>0&&<div style={{fontSize:10,color:"#FF8080",fontWeight:600,lineHeight:1.3}}>{fmtShort(total)}</div>}
+                  </div>
+                );
+              })}
+            </div>
+            {selDay&&(
+              <div>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+                  <div><span style={{fontSize:14,fontWeight:700}}>{cm}월 {selDay}일</span>{dayTxns.length>0&&<span style={{fontSize:12,color:"#6B7280",marginLeft:8}}>{dayTxns.length}건</span>}</div>
+                  {dayTxns.length>0&&<div style={{textAlign:"right"}}><div style={{fontSize:13,fontWeight:700,color:"#FF6B6B"}}>{fmt(dayTotal)}</div>{daySettled>0&&<div style={{fontSize:11,color:"#69DB7C"}}>실 {fmt(dayTotal-daySettled)}</div>}</div>}
+                </div>
+                {dayTxns.length===0?<div style={{textAlign:"center",color:"#4B5563",padding:"24px 0",fontSize:13}}>지출 내역이 없어요</div>
+                  :dayTxns.map(tx=><TxCard key={tx.id} tx={tx} onEdit={openEdit} onDelete={deleteTx} onSettle={tx=>setSettleMod({id:tx.id,amount:tx.settlement||""})}/>)}
+              </div>
+            )}
+            {!selDay&&monthlyTxns.length===0&&<div style={{textAlign:"center",color:"#4B5563",padding:"30px 0"}}><div style={{fontSize:28,marginBottom:8}}>📭</div><div style={{fontSize:13}}>이번 달 내역이 없어요</div></div>}
+          </div>
+        )}
+
+        {tab==="list"&&(
+          <div>
+            <div style={{display:"flex",gap:6,overflowX:"auto",marginBottom:14,paddingBottom:4}}>
+              {["전체",...CATEGORIES].map(c=>(
+                <button key={c} onClick={()=>setFilterCat(c)} style={{flexShrink:0,padding:"5px 11px",borderRadius:20,fontSize:12,background:filterCat===c?"#74C0FC":"#1A1D2E",color:filterCat===c?"#0F1117":"#9CA3AF",border:"1px solid "+(filterCat===c?"#74C0FC":"#252840"),cursor:"pointer",fontWeight:filterCat===c?600:400}}>{c}</button>
+              ))}
+            </div>
+            {(filterCat==="전체"?monthlyTxns:monthlyTxns.filter(t=>t.category===filterCat)).length===0
+              ?<div style={{textAlign:"center",color:"#4B5563",padding:"50px 0"}}><div style={{fontSize:28,marginBottom:8}}>📭</div><div style={{fontSize:13}}>내역 없음</div></div>
+              :(filterCat==="전체"?monthlyTxns:monthlyTxns.filter(t=>t.category===filterCat)).map(tx=><TxCard key={tx.id} tx={tx} onEdit={openEdit} onDelete={deleteTx} onSettle={tx=>setSettleMod({id:tx.id,amount:tx.settlement||""})}/>)}
+          </div>
+        )}
+
+        {tab==="form"&&(
+          <div style={{display:"flex",flexDirection:"column",gap:14}}>
+            <div style={{fontSize:16,fontWeight:700,marginBottom:2}}>{editId?"✏️ 내역 수정":"➕ 내역 추가"}</div>
+            <Field label="날짜"><input type="date" value={form.date} onChange={e=>setForm({...form,date:e.target.value})} style={IS}/></Field>
+            <Field label="가게/항목"><input placeholder="예) 스타벅스, 쿠팡" value={form.merchant} onChange={e=>setForm({...form,merchant:e.target.value})} style={IS}/></Field>
+            <Field label="금액 (원)"><input type="number" placeholder="5900" value={form.amount} onChange={e=>setForm({...form,amount:e.target.value})} style={IS}/></Field>
+            <Field label="카테고리">
+              <div style={{display:"flex",flexWrap:"wrap",gap:7}}>
+                {CATEGORIES.map(c=><button key={c} onClick={()=>setForm({...form,category:c})} style={{padding:"6px 13px",borderRadius:20,fontSize:12,background:form.category===c?(CC[c]+"33"):"#1A1D2E",color:form.category===c?CC[c]:"#9CA3AF",border:"1px solid "+(form.category===c?CC[c]:"#252840"),cursor:"pointer",fontWeight:form.category===c?600:400}}>{c}</button>)}
+              </div>
+            </Field>
+            <Field label="메모 (선택)"><input placeholder="간단한 메모" value={form.memo} onChange={e=>setForm({...form,memo:e.target.value})} style={IS}/></Field>
+            <div style={{display:"flex",gap:10}}>
+              <button onClick={cancelEdit} style={{flex:1,padding:"13px",borderRadius:12,background:"#1A1D2E",border:"1px solid #252840",color:"#9CA3AF",cursor:"pointer",fontSize:14}}>취소</button>
+              <button onClick={handleFormSubmit} style={{...PB,flex:2}}>{editId?"수정 완료":"추가하기"}</button>
+            </div>
+          </div>
+        )}
+
+        {tab==="import"&&(
+          <div style={{display:"flex",flexDirection:"column",gap:14}}>
+            <div style={{background:"#1A1D2E",borderRadius:12,padding:"13px 15px",border:"1px solid #252840"}}>
+              <div style={{fontSize:12,fontWeight:600,color:"#FFA94D",marginBottom:6}}>⚡ Anthropic API Key</div>
+              <input type="password" placeholder="sk-ant-..." onChange={e=>window._APIKEY=e.target.value} style={{...IS,fontSize:13}}/>
+              <div style={{fontSize:11,color:"#6B7280",marginTop:6}}>AI 파싱에 필요해요. <a href="https://console.anthropic.com" target="_blank" style={{color:"#74C0FC"}}>console.anthropic.com</a>에서 발급</div>
+            </div>
+            <div style={{display:"flex",background:"#1A1D2E",borderRadius:10,padding:4,border:"1px solid #252840"}}>
+              {[["file","📎 파일"],["text","📋 텍스트"]].map(([m,l])=>(
+                <button key={m} onClick={()=>{setPasteMode(m);setParsed(null);setParseError("");}} style={{flex:1,padding:"8px",borderRadius:8,fontSize:13,fontWeight:pasteMode===m?600:400,background:pasteMode===m?"#252840":"none",border:"none",color:pasteMode===m?"#74C0FC":"#6B7280",cursor:"pointer"}}>{l}</button>
+              ))}
+            </div>
+            {!parsed?(<>
+              {pasteMode==="file"?(
+                <div>
+                  <div onClick={()=>fileRef.current?.click()} style={{border:"2px dashed "+(uploadFile?"#74C0FC":"#252840"),borderRadius:14,padding:(filePreview||isPdf)?0:"32px 20px",textAlign:"center",cursor:"pointer",background:"#1A1D2E",overflow:"hidden",marginBottom:12}}>
+                    {filePreview?<img src={filePreview} alt="" style={{width:"100%",display:"block",maxHeight:240,objectFit:"contain"}}/>
+                      :isPdf?<div style={{padding:"22px 18px",display:"flex",alignItems:"center",gap:12}}><div style={{fontSize:38}}>📄</div><div><div style={{fontWeight:600,fontSize:13,marginBottom:3}}>{uploadFile.name}</div><div style={{fontSize:11,color:"#6B7280"}}>{(uploadFile.size/1024).toFixed(0)} KB</div></div></div>
+                      :<><div style={{fontSize:36,marginBottom:8}}>📂</div><div style={{fontSize:14,color:"#9CA3AF"}}>탭해서 파일 선택</div><div style={{fontSize:12,color:"#4B5563",marginTop:3}}>PDF · JPG · PNG</div></>}
+                  </div>
+                  <input ref={fileRef} type="file" accept="image/*,application/pdf" onChange={handleFileChange} style={{display:"none"}}/>
+                  {uploadFile&&<div style={{display:"flex",gap:8}}><button onClick={resetFile} style={{flex:1,padding:12,borderRadius:10,background:"#1A1D2E",border:"1px solid #252840",color:"#9CA3AF",cursor:"pointer",fontSize:13}}>다시 선택</button><button onClick={handleFileParse} disabled={parsing} style={{...PB,flex:2,opacity:parsing?0.6:1}}>{parsing?"⏳ 분석 중...":"✨ AI로 내역 추출"}</button></div>}
+                </div>
+              ):(
+                <div>
+                  <textarea value={pasteText} onChange={e=>setPasteText(e.target.value)} placeholder="[카카오뱅크] 7,500원 결제&#10;스타벅스&#10;05/13 14:23" rows={8} style={{...IS,resize:"vertical",lineHeight:1.6,fontSize:13}}/>
+                  <button onClick={handleTextParse} disabled={parsing||!pasteText.trim()} style={{...PB,marginTop:12,opacity:(!pasteText.trim()||parsing)?0.5:1}}>{parsing?"⏳ 파싱 중...":"✨ AI로 자동 파싱"}</button>
+                </div>
+              )}
+              {parseError&&<div style={{color:"#FF8787",fontSize:12,background:"#2A1A1A",border:"1px solid #FF6B6B33",borderRadius:10,padding:"10px 14px",wordBreak:"break-all"}}>❌ {parseError}</div>}
+            </>):(
+              <div>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+                  <div style={{fontSize:13,fontWeight:600,color:"#74C0FC"}}>{parsed.length}건 인식됨</div>
+                  <div style={{fontSize:12,color:"#6B7280"}}>탭해서 제외</div>
+                </div>
+                <div style={{maxHeight:340,overflowY:"auto",marginBottom:10}}>
+                  {parsed.map((tx,i)=>(
+                    <div key={i} onClick={()=>setParsed(p=>p.map((t,idx)=>idx===i?{...t,_sel:!t._sel}:t))} style={{background:tx._sel?"#1A1D2E":"#13151F",borderRadius:11,padding:"11px 13px",marginBottom:7,border:"1px solid "+(tx._sel?"#252840":"#1A1D2E"),display:"flex",alignItems:"center",gap:9,cursor:"pointer",opacity:tx._sel?1:0.4}}>
+                      <div style={{width:17,height:17,borderRadius:4,border:"1.5px solid "+(tx._sel?"#74C0FC":"#4B5563"),background:tx._sel?"#74C0FC22":"none",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,fontSize:10,color:"#74C0FC"}}>{tx._sel?"✓":""}</div>
+                      <div style={{flex:1,minWidth:0}}><div style={{fontWeight:500,fontSize:12,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{tx.merchant}</div><div style={{fontSize:10,color:"#6B7280"}}>{tx.date} · <span style={{color:CC[tx.category]||"#ADB5BD"}}>{tx.category}</span></div></div>
+                      <div style={{fontWeight:700,color:"#FF6B6B",fontSize:13,flexShrink:0}}>{fmt(tx.amount)}</div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{fontSize:12,color:"#6B7280",textAlign:"center",marginBottom:8}}>{parsed.filter(t=>t._sel).length}건 선택</div>
+                <div style={{display:"flex",gap:9}}>
+                  <button onClick={()=>{setParsed(null);resetFile();setPasteText("");}} style={{flex:1,padding:12,borderRadius:11,background:"#1A1D2E",border:"1px solid #252840",color:"#9CA3AF",cursor:"pointer",fontSize:13}}>다시 시도</button>
+                  <button onClick={confirmParsed} style={{...PB,flex:2}}>추가 ({parsed.filter(t=>t._sel).length}건)</button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab==="summary"&&(
+          <div>
+            <div style={{background:"#1A1D2E",borderRadius:13,padding:16,marginBottom:14,border:"1px solid #252840"}}>
+              <div style={{fontSize:12,color:"#6B7280",marginBottom:14}}>{month} 지출 요약</div>
+              {[["총 지출",monthTotal,"#FF6B6B",""],["정산 받은 금액",monthSettled,"#69DB7C","+"]].map(([l,v,c,p])=>(
+                <div key={l} style={{display:"flex",justifyContent:"space-between",marginBottom:7}}>
+                  <span style={{color:"#9CA3AF",fontSize:13}}>{l}</span><span style={{fontWeight:700,color:c,fontSize:13}}>{p}{fmt(v)}</span>
+                </div>
+              ))}
+              <div style={{height:1,background:"#252840",margin:"10px 0"}}/>
+              <div style={{display:"flex",justifyContent:"space-between"}}>
+                <span style={{fontWeight:600}}>내 실지출</span>
+                <span style={{fontWeight:700,fontSize:17,color:"#74C0FC"}}>{fmt(realSpent)}</span>
+              </div>
+            </div>
+            <div style={{fontSize:12,fontWeight:600,color:"#9CA3AF",marginBottom:11}}>카테고리별 실지출</div>
+            {catSum.length===0?<div style={{textAlign:"center",color:"#4B5563",padding:28,fontSize:13}}>내역 없음</div>
+              :catSum.map(({cat,total})=>{
+              const pct=realSpent>0?(total/realSpent)*100:0;
+              return(
+                <div key={cat} style={{marginBottom:13}}>
+                  <div style={{display:"flex",justifyContent:"space-between",marginBottom:5,fontSize:13}}>
+                    <span style={{color:CC[cat]}}>{CE[cat]} {cat}</span>
+                    <span style={{fontWeight:600}}>{fmt(total)}</span>
+                  </div>
+                  <div style={{height:5,background:"#1E2030",borderRadius:3,overflow:"hidden"}}>
+                    <div style={{height:"100%",borderRadius:3,width:`${pct}%`,background:`linear-gradient(90deg,${CC[cat]}CC,${CC[cat]})`,transition:"width 0.5s"}}/>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {settleMod&&(
+        <div style={{position:"fixed",inset:0,background:"#000A",display:"flex",alignItems:"flex-end",zIndex:100}} onClick={e=>e.target===e.currentTarget&&setSettleMod(null)}>
+          <div style={{background:"#1A1D2E",width:"100%",maxWidth:480,margin:"0 auto",borderRadius:"18px 18px 0 0",padding:22,paddingBottom:"calc(22px + env(safe-area-inset-bottom))"}}>
+            <div style={{fontWeight:600,marginBottom:14}}>정산 받은 금액</div>
+            <input type="number" value={settleMod.amount} onChange={e=>setSettleMod({...settleMod,amount:e.target.value})} placeholder="정산 받은 금액" style={{...IS,marginBottom:12}} autoFocus/>
+            <div style={{display:"flex",gap:10}}>
+              <button onClick={()=>setSettleMod(null)} style={{flex:1,padding:12,borderRadius:11,background:"#252840",border:"none",color:"#9CA3AF",cursor:"pointer",fontSize:14}}>취소</button>
+              <button onClick={saveSettle} style={{...PB,flex:2}}>저장</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {dupWarn&&(
+        <div style={{position:"fixed",inset:0,background:"#000A",display:"flex",alignItems:"center",justifyContent:"center",zIndex:100,padding:18}}>
+          <div style={{background:"#1A1D2E",borderRadius:15,padding:22,width:"100%",maxWidth:340,border:"1px solid #FF6B6B44"}}>
+            <div style={{fontSize:18,marginBottom:7}}>⚠️ 비슷한 내역 있음</div>
+            <div style={{fontSize:13,color:"#9CA3AF",marginBottom:14,lineHeight:1.6}}>같은 날짜에 동일 금액의 내역이 이미 있어요. 그래도 추가할까요?</div>
+            <div style={{display:"flex",gap:9}}>
+              <button onClick={()=>setDupWarn(null)} style={{flex:1,padding:11,borderRadius:11,background:"#252840",border:"none",color:"#9CA3AF",cursor:"pointer",fontSize:13}}>취소</button>
+              <button onClick={()=>{ batchSet(prev=>[...prev,{...dupWarn.pending,id:crypto.randomUUID(),settlement:0,settled:false}]); setDupWarn(null); setTab("cal"); showToast("추가됐어요!"); }} style={{flex:1,padding:11,borderRadius:11,background:"#FF6B6B22",border:"1px solid #FF6B6B",color:"#FF6B6B",cursor:"pointer",fontSize:13,fontWeight:600}}>추가</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast&&<div style={{position:"fixed",bottom:"calc(90px + env(safe-area-inset-bottom))",left:"50%",transform:"translateX(-50%)",background:toast.type==="err"?"#FF6B6B":"#252840",color:"#fff",padding:"9px 18px",borderRadius:18,fontSize:13,fontWeight:500,boxShadow:"0 4px 16px #0008",zIndex:200,whiteSpace:"nowrap"}}>{toast.msg}</div>}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+<script>
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./sw.js")
+        .then(r => console.log("SW 등록됨", r.scope))
+        .catch(e => console.log("SW 등록 실패", e));
+    });
+  }
+</script>
+</body>
+</html>
